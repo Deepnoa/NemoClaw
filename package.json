@@ -7,6 +7,9 @@
     "nemoclaw": "./bin/nemoclaw.js"
   },
   "scripts": {
+    "sense:summarize": "node ./scripts/sense-task.js summarize",
+    "sense:draft": "node ./scripts/sense-task.js generate_draft",
+    "sense:analyze": "node ./scripts/sense-task.js analyze_text",
     "test": "node --test test/*.test.js",
     "prepublishOnly": "cd nemoclaw && npm install --ignore-scripts && npm run build"
   },

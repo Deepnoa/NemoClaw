@@ -105,6 +105,45 @@ sandbox@my-assistant:~$ openclaw agent --agent main --local -m "hello" --session
 
 ---
 
+## Sense Remote Tasks
+
+When OpenClaw needs to call the Sense Windows worker over LAN, the root package exposes stable task entrypoints:
+
+```console
+$ pnpm sense:summarize -- "Summarize this note."
+$ pnpm sense:draft -- "Draft a short follow-up message."
+$ pnpm sense:analyze -- "Analyze this text and return key points."
+```
+
+These scripts call the Sense worker over HTTP using `X-Sense-Worker-Token` and fall back locally only when the worker is unavailable.
+
+- Required env for remote auth: `SENSE_WORKER_TOKEN`
+- Optional worker URL override: `SENSE_WORKER_URL`
+- Unauthorized (`401`) does not fall back
+- Temporary worker unavailability does fall back for `summarize`, `generate_draft`, and `analyze_text`
+
+### Analyze Task Output
+
+`pnpm sense:analyze` prints JSON text shaped like:
+
+```json
+{
+  "summary": "Short summary of the input",
+  "key_points": ["Point 1", "Point 2", "Point 3"],
+  "suggested_next_action": "Ask Sense to expand the strongest key point into a concrete next-step draft.",
+  "analysis_style": "default"
+}
+```
+
+### Fallback Policy
+
+- `summarize`, `generate_draft`, and `analyze_text` all have a local fallback path
+- `401 unauthorized` is treated as an auth error and returned immediately
+- `5xx`, connection failures, and timeouts fall back locally so the operator keeps a usable path
+- Heavy or GPU-prefixed tasks are reserved for future Sense-side expansion and currently return a structured placeholder
+
+---
+
 ## How It Works
 
 NemoClaw installs the NVIDIA OpenShell runtime and Nemotron models, then uses a versioned blueprint to create a sandboxed environment where every network request, file access, and inference call is governed by declarative policy. The `nemoclaw` CLI orchestrates the full stack: OpenShell gateway, sandbox, inference provider, and network policy.
