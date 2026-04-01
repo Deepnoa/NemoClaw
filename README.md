@@ -575,6 +575,167 @@ node ./bin/nemoclaw.js sense-wsl-agent status
 
 The OpenShell sandbox state is authoritative for runtime readiness.
 
+#### Control plane vs runtime plane
+
+Use two separate OpenClaw stacks on the Sense / T550 pair:
+
+- T550 fork OpenClaw
+  - control plane
+  - manager / routing / bot / workflow logic
+  - Deepnoa-specific orchestration
+- Sense WSL OpenClaw
+  - runtime plane
+  - local gateway
+  - sandbox lifecycle
+  - `connect`
+  - local Linux runtime validation
+
+Recommended WSL runtime source layout:
+
+```bash
+~/openclaw-runtime
+```
+
+Recommended Git layout for the WSL runtime clone:
+
+- clone upstream directly
+- keep only one remote at first:
+  - `origin = https://github.com/openclaw/openclaw.git`
+- do not fork unless the WSL runtime plane actually needs local patches later
+
+Why keep them separate:
+
+- the T550 fork can move fast on orchestration without destabilizing local runtime
+- the WSL runtime plane stays close to upstream behavior
+- debugging becomes simpler because runtime and control responsibilities are not mixed
+
+Observed WSL runtime clone on Sense:
+
+```bash
+cd ~/openclaw-runtime
+git branch --show-current
+git remote -v
+```
+
+Current result:
+
+- branch: `main`
+- remote:
+  - `origin https://github.com/openclaw/openclaw.git`
+
+#### Clean WSL OpenClaw install on Sense
+
+The runtime-plane verification was done from the clean upstream clone at:
+
+```bash
+~/openclaw-runtime
+```
+
+Install / build sequence:
+
+```bash
+cd ~/openclaw-runtime
+pnpm install --frozen-lockfile
+pnpm build
+npm install -g .
+```
+
+Important note:
+
+- WSL may still resolve the Windows-side `openclaw` first if the Windows PATH entries come before the local Node global bin
+- the clean Linux binary installed from the upstream clone is:
+
+```bash
+/home/fukaz/.nvm/versions/node/v22.22.2/bin/openclaw
+```
+
+Use that binary explicitly for runtime-plane verification until your shell PATH is adjusted.
+
+Validated with the clean Linux-side binary:
+
+```bash
+/home/fukaz/.nvm/versions/node/v22.22.2/bin/openclaw --version
+/home/fukaz/.nvm/versions/node/v22.22.2/bin/openclaw status
+/home/fukaz/.nvm/versions/node/v22.22.2/bin/openclaw health --json
+```
+
+Observed result:
+
+- `OpenClaw 2026.4.1 (21403a3)`
+- `status` succeeded against the existing local gateway
+- `health --json` returned `"ok": true`
+
+That means the clean upstream WSL runtime works without importing the T550 fork into Sense.
+
+#### Git Workflow For WSL Runtime Plane
+
+Treat the WSL runtime clone as an upstream-tracking execution repo, not as another long-lived Deepnoa fork.
+
+Repository policy:
+
+- T550 fork OpenClaw = control plane
+- Sense WSL OpenClaw upstream clone = runtime plane
+- keep `~/openclaw-runtime` close to upstream and avoid runtime-only drift on `main`
+- do not commit directly to `main`
+- keep `main` clean so it can fast-forward from upstream with `git pull --ff-only origin main`
+- if a runtime-side fix is needed, create a local branch first
+- only create a fork when the runtime plane needs long-lived Deepnoa-specific patches or an upstream PR target
+
+Suggested branch names:
+
+- `wsl/runtime-fix-YYYYMMDD`
+- `wsl/gateway-fix-YYYYMMDD`
+- `wsl/sandbox-fix-YYYYMMDD`
+
+How to think about changes:
+
+- throwaway experiment: local branch only, discard after verification
+- recurring local workaround: keep it on a local branch and document it in README or an operator memo
+- change worth upstreaming: create a fork only when you are ready to maintain the patch or open a PR
+
+Recommended command set:
+
+```bash
+# state
+cd ~/openclaw-runtime
+git status
+git branch -vv
+git remote -v
+
+# keep runtime main clean
+git switch main
+git pull --ff-only origin main
+
+# create a local runtime branch when needed
+git switch -c wsl/runtime-fix-20260401
+
+# inspect local work
+git diff
+git log --oneline --decorate --graph -n 10
+
+# save a patch without creating a fork
+git format-patch -1 HEAD
+git diff > runtime-local-fix.patch
+```
+
+When to create a fork:
+
+- the WSL runtime plane needs long-lived Deepnoa-only behavior
+- you want to send a PR upstream from the WSL-side changes
+- runtime-specific patches are accumulating and local patch files are no longer enough
+
+Until one of those is true, prefer:
+
+- `origin = upstream`
+- `main = clean`
+- runtime fixes = local branches plus docs/patches
+
+Why split control and runtime planes:
+
+- T550 fork should carry orchestration, routing, manager, and workflow logic
+- Sense WSL should stay focused on gateway, sandbox, connect, and local runtime verification
+- this keeps upstream sync easy on the runtime node and prevents control-plane policy from leaking into the execution node
+
 #### Recommended WSL-side OpenClaw gateway persistence
 
 Use the systemd user service path on WSL when available.
