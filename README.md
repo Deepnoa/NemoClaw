@@ -118,6 +118,537 @@ $ pnpm sense:analyze -- "Analyze this text and return key points."
 These scripts call the Sense worker over HTTP using `X-Sense-Worker-Token` and fall back locally only when the worker is unavailable.
 
 - Required env for remote auth: `SENSE_WORKER_TOKEN`
+
+### Windows Runtime On Sense
+
+The Sense Windows node can run the host-side `nemoclaw` CLI commands for service management, including:
+
+```powershell
+node .\bin\nemoclaw.js status
+node .\bin\nemoclaw.js start
+node .\bin\nemoclaw.js stop
+```
+
+#### Required dependencies on Sense Windows
+
+- Node.js 20+
+- npm 10+
+- Git for Windows
+  - `bash.exe` is used internally by the CLI and is auto-detected from the standard Git install path
+- `NVIDIA_API_KEY`
+  - required for `nemoclaw start`
+
+Optional but recommended:
+
+- `TELEGRAM_BOT_TOKEN`
+  - enables the Telegram bridge in `start-services.sh`
+- `cloudflared`
+  - enables public tunnel creation in `nemoclaw start`
+
+#### What works today on Sense Windows
+
+- `node .\bin\nemoclaw.js help`
+- `node .\bin\nemoclaw.js status`
+- `node .\bin\nemoclaw.js start`
+- `node .\bin\nemoclaw.js stop`
+- `sense-worker` async job execution through `future-nemoclaw` with:
+  - `task_type=status`
+  - `task_type=start`
+  - `task_type=stop`
+
+#### What still requires additional runtime
+
+The full sandbox-oriented NemoClaw stack still depends on Linux-oriented runtime components:
+
+- Docker
+- OpenShell
+- OpenClaw
+- the broader sandbox lifecycle commands such as `connect`, sandbox `status`, and container-backed flows
+
+That means the current Sense Windows path is a validated host CLI runtime for service-management commands, not yet the full Linux sandbox runtime.
+
+#### Recommended setup commands on Sense Windows
+
+Set the required environment first:
+
+```powershell
+$env:NVIDIA_API_KEY = 'nvapi-...'
+```
+
+Optional:
+
+```powershell
+$env:TELEGRAM_BOT_TOKEN = '...'
+```
+
+Run the host CLI directly:
+
+```powershell
+cd C:\Deepnoa\projects\NemoClaw
+node .\bin\nemoclaw.js status
+node .\bin\nemoclaw.js start
+node .\bin\nemoclaw.js stop
+```
+
+#### Verify the service script directly
+
+If you need to debug the underlying shell path, run the script with Git Bash explicitly:
+
+```powershell
+& 'C:\Program Files\Git\bin\bash.exe' '.\scripts\start-services.sh' --status
+& 'C:\Program Files\Git\bin\bash.exe' '.\scripts\start-services.sh'
+& 'C:\Program Files\Git\bin\bash.exe' '.\scripts\start-services.sh' --stop
+```
+
+#### Verify through sense-worker
+
+Submit an async NemoClaw job:
+
+```powershell
+$headers = @{ 'X-Sense-Worker-Token' = $env:SENSE_WORKER_TOKEN }
+$body = @{
+  task = 'heavy_task'
+  input = 'Check NemoClaw status from sense-worker'
+  params = @{
+    mode = 'nemoclaw_job'
+    scope = 'nemoclaw'
+    job_profile = 'future-nemoclaw'
+    model = 'nemoclaw-minimal'
+    task_type = 'status'
+    gpu_profile = 'single-gpu-safe'
+    timeout_sec = 30
+  }
+} | ConvertTo-Json -Depth 8
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8787/execute -Headers $headers -ContentType 'application/json' -Body $body
+```
+
+Run the Sense runner:
+
+```powershell
+cd C:\Deepnoa\projects\sense-worker
+$env:GPU_HEAVY_MAX_PROCESS_COUNT = '64'
+.\.venv\Scripts\python.exe .\nemoclaw_runner.py --worker-id sense-gpu-runner --run-once
+```
+
+Then inspect the job:
+
+```powershell
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8787/jobs/<job_id>"
+```
+
+#### Troubleshooting
+
+- `Command failed (exit null): bash ...`
+  - Git Bash was not on PATH and could not be resolved
+- `NVIDIA API Key required`
+  - set `NVIDIA_API_KEY` in the launching shell
+- `cloudflared not found`
+  - `start` still succeeds, but no public tunnel is created
+- `TELEGRAM_BOT_TOKEN not set`
+  - `start` still succeeds, but the Telegram bridge is skipped
+- `docker`, `openshell`, or `openclaw` not found
+  - full sandbox runtime remains unavailable on this Windows node until those components are installed or a WSL2/Linux path is adopted
+
+### WSL2 Full Runtime Plan On Sense
+
+The current Sense Windows setup supports host-side service management, but not the full Linux sandbox runtime. For full NemoClaw runtime support on Sense, the recommended path is:
+
+- Windows host:
+  - `sense-worker`
+  - `nemoclaw_runner.py`
+  - GPU scheduler and admission policy
+  - host-side `nemoclaw.js start/status/stop`
+- WSL2 distro:
+  - Docker runtime
+  - OpenShell
+  - OpenClaw
+  - full NemoClaw sandbox lifecycle such as `connect`, sandbox status, and related Linux-first flows
+
+#### Current state on Sense
+
+Observed on March 31, 2026:
+
+- `wsl --status` works and `Ubuntu` is available as a WSL2 distro
+- WSL-side Docker works:
+  - `docker version`
+  - `docker run hello-world`
+  - `docker run --rm --gpus all nvidia/cuda:12.3.1-base-ubuntu22.04 nvidia-smi`
+- WSL-side Node works with user-local install:
+  - `node --version` -> `v22.22.2`
+  - `npm --version` -> `10.9.7`
+- OpenShell is installed in WSL userland:
+  - `openshell --version` -> `openshell 0.0.16`
+- OpenClaw is installed in WSL userland:
+  - `openclaw --version` -> `OpenClaw 2026.3.11`
+- `node ./bin/nemoclaw.js help` works inside the WSL clone
+- `node ./bin/nemoclaw.js status` works inside the WSL clone and shows auxiliary services
+- `openshell gateway start --name openshell --gateway-host host.docker.internal --gpu --plaintext --disable-gateway-auth` succeeds
+- `openshell status` reports:
+  - `Gateway: openshell`
+  - `Server: http://host.docker.internal:8080`
+  - `Status: Connected`
+- `openclaw gateway install --token "<long-random-token>" --port 18789 --runtime node` succeeds
+- `systemctl --user status openclaw-gateway.service` shows the service as enabled and running
+- `openclaw health` succeeds after gateway config is populated and the service is restarted
+
+The remaining WSL-side blockers are no longer basic tooling. They are now runtime bring-up tasks:
+
+- sandbox / `connect` flows still need gateway/runtime initialization
+
+#### Recommended target layout
+
+- Windows host
+  - `C:\Deepnoa\projects\sense-worker`
+  - `C:\Deepnoa\projects\NemoClaw`
+  - PowerShell launch and monitoring
+  - LAN worker API
+- WSL distro, for example Ubuntu
+  - cloned NemoClaw repo inside Linux filesystem
+  - Docker engine via Docker Desktop WSL integration
+  - OpenShell and OpenClaw installed in Linux userland
+
+Recommended WSL-side repo path example:
+
+```bash
+~/work/NemoClaw
+```
+
+#### Next shortest setup path
+
+1. Keep the WSL-side repo in Linux storage, for example `~/NemoClaw`
+2. If needed, run the bootstrap helper from the Windows checkout:
+   - `bash /mnt/c/Deepnoa/projects/NemoClaw/scripts/setup-wsl-runtime-sense.sh`
+3. Verify inside WSL:
+   - `docker version`
+   - `docker run hello-world`
+   - `docker run --rm --gpus all nvidia/cuda:12.3.1-base-ubuntu22.04 nvidia-smi`
+4. Validate the WSL-side NemoClaw clone:
+   - `node ./bin/nemoclaw.js help`
+   - `node ./bin/nemoclaw.js status`
+5. Verify OpenShell and OpenClaw:
+   - `openshell --version`
+   - `openclaw --version`
+6. Bring up the OpenClaw gateway and then move on to sandbox-oriented commands
+
+You can bootstrap most of the Ubuntu-side setup with:
+
+```bash
+bash /mnt/c/Deepnoa/projects/NemoClaw/scripts/setup-wsl-runtime-sense.sh
+```
+
+#### Suggested verification commands
+
+From Windows host:
+
+```powershell
+wsl --status
+wsl -l -v
+docker version
+```
+
+From inside WSL after installation:
+
+```bash
+docker version
+docker ps
+node --version
+npm --version
+openshell --version
+openclaw --version
+```
+
+#### Main blockers right now
+
+- sandbox / `connect` flows are not validated yet
+- no sandboxes have been created yet
+- `nemoclaw onboard` and `nemoclaw <name> connect` are not validated yet
+
+#### Why keep Windows host and WSL split
+
+This split matches the current architecture cleanly:
+
+- Windows host stays responsible for GPU scheduling, job queueing, and LAN worker orchestration
+- WSL handles Linux-first runtime pieces that NemoClaw expects for full sandbox behavior
+
+That separation minimizes churn in the current `sense-worker` and scheduler stack while enabling a real Linux runtime path on the same machine.
+
+### Post-bootstrap validation sequence
+
+After running the Ubuntu bootstrap script, validate the runtime in phases.
+
+#### Phase 1: Docker and GPU
+
+Run inside WSL Ubuntu:
+
+```bash
+docker version
+docker run hello-world
+docker run --rm --gpus all nvidia/cuda:12.3.1-base-ubuntu22.04 nvidia-smi
+```
+
+What success looks like:
+
+- `docker version` prints both client and server sections
+- `hello-world` completes successfully
+- the CUDA container can see the NVIDIA GPU through `nvidia-smi`
+
+Common blockers:
+
+- Docker Desktop installed but WSL integration disabled
+- NVIDIA Container Toolkit not configured
+- Docker daemon not started inside WSL
+
+#### Phase 2: NemoClaw CLI
+
+Run inside the WSL NemoClaw repo:
+
+```bash
+node ./bin/nemoclaw.js help
+node ./bin/nemoclaw.js status
+```
+
+What success looks like:
+
+- `help` prints the CLI usage
+- `status` returns service state rather than crashing on missing shell/runtime glue
+
+Observed on Sense WSL:
+
+- `node ./bin/nemoclaw.js help` succeeds
+- `node ./bin/nemoclaw.js status` succeeds and reports:
+  - `telegram-bridge (stopped)`
+  - `cloudflared (stopped)`
+
+If `start` is needed at this stage:
+
+```bash
+export NVIDIA_API_KEY='nvapi-...'
+node ./bin/nemoclaw.js start
+node ./bin/nemoclaw.js stop
+```
+
+#### Phase 3: OpenShell
+
+Install OpenShell inside WSL:
+
+```bash
+bash ./scripts/install-openshell.sh
+```
+
+Validate:
+
+```bash
+openshell --version
+command -v openshell
+```
+
+What to look for:
+
+- `openshell --version` returns a version string
+- `command -v openshell` points to an expected location such as `/home/<user>/.local/bin/openshell`
+
+Observed on Sense WSL:
+
+- `openshell --version` -> `openshell 0.0.16`
+- `openshell gateway start --name openshell --gateway-host host.docker.internal --gpu --plaintext --disable-gateway-auth` succeeds
+- `openshell status` reports `Connected`
+
+If it fails:
+
+- check whether the tarball download succeeded
+- check whether `/usr/local/bin` is writable or `sudo` was required
+- re-run the installer and inspect any `curl` or `install` errors
+
+#### Phase 4: OpenClaw
+
+OpenClaw is required for the full sandbox-oriented runtime path. If it is not already installed by your preferred workflow, validate these minimum checks after installation:
+
+```bash
+openclaw --version
+command -v openclaw
+```
+
+If the CLI supports a lightweight help path, also run:
+
+```bash
+openclaw --help
+```
+
+Minimum runtime checks:
+
+- the CLI binary is on PATH
+- the CLI can start without immediate dependency errors
+- any required config or token material is available to the shell environment
+
+Observed on Sense WSL:
+
+- `openclaw --version` succeeds
+- `openclaw --help` succeeds
+- `openclaw status` succeeds and reports:
+  - gateway reachable on `ws://127.0.0.1:18789`
+  - gateway service installed and running under systemd user service
+  - node service not installed
+- `openclaw gateway run --allow-unconfigured --bind loopback --auth token --token ...` works in the foreground
+- `openclaw health` succeeds after:
+  - `openclaw config set gateway.mode local`
+  - `openclaw config set gateway.bind loopback`
+  - `openclaw config set gateway.auth.mode token`
+  - `openclaw config set gateway.auth.token "<long-random-token>"`
+  - `systemctl --user restart openclaw-gateway.service`
+
+If OpenClaw requires auth or local config, confirm those before moving to sandbox commands.
+
+#### Phase 5: Full sandbox path
+
+After Docker, OpenShell, and OpenClaw are all working:
+
+```bash
+node ./bin/nemoclaw.js status
+node ./bin/nemoclaw.js start
+node ./bin/nemoclaw.js stop
+openshell sandbox list
+```
+
+Then move on to sandbox-oriented commands such as:
+
+- `nemoclaw <name> connect`
+- `nemoclaw <name> status`
+- `openshell term`
+
+Current state before broader Phase 5 validation on Sense:
+
+- the stable background path is now:
+  - `openclaw gateway install --token "<long-random-token>" --port 18789 --runtime node`
+  - `systemctl --user restart openclaw-gateway.service`
+- the foreground fallback remains:
+  - `openclaw gateway run --allow-unconfigured --bind loopback --auth token --token "<token>"`
+- `nemoclaw onboard --non-interactive` has completed once in WSL
+- `openshell sandbox list` now shows `sense-wsl-agent`
+- the remaining validation gap is the interactive `nemoclaw <name> connect` path
+
+#### WSL validation status on Sense (April 1, 2026)
+
+Validated in WSL Ubuntu on Sense:
+
+```bash
+openclaw health --json
+node ./bin/nemoclaw.js help
+node ./bin/nemoclaw.js status
+node ./bin/nemoclaw.js onboard --non-interactive
+openshell sandbox list
+node ./bin/nemoclaw.js list
+node ./bin/nemoclaw.js sense-wsl-agent status
+```
+
+Observed result:
+
+- `openclaw health --json` returned `"ok": true`
+- `nemoclaw onboard --non-interactive` completed with:
+  - provider: `ollama-local`
+  - model: `gpt-oss:20b`
+  - sandbox: `sense-wsl-agent`
+- `openshell sandbox list` showed `sense-wsl-agent` in `Ready`
+- `node ./bin/nemoclaw.js list` showed `sense-wsl-agent` as the default sandbox
+
+Current WSL-specific caveats on Sense:
+
+- WSL could not see Windows-host Ollama on `localhost:11434` directly.
+  - Temporary workaround used for validation: a WSL-local proxy on `127.0.0.1:11434` forwarding to `http://host.docker.internal:11434`
+- The upstream `nemoclaw-blueprint/policies/openclaw-sandbox.yaml` used `filesystem_policy.deny`, which OpenShell `0.0.16` rejected.
+  - Temporary workaround used for validation: copy the compatibility policy from the Windows repo into the WSL clone before onboarding
+- `nemoclaw <name> connect` appears to require a real interactive Ubuntu terminal.
+  - Non-interactive Codex execution was not a reliable way to confirm the attach path
+  - Run it manually in Ubuntu:
+
+```bash
+cd ~/NemoClaw
+node ./bin/nemoclaw.js sense-wsl-agent connect
+```
+
+If sandbox creation succeeds but the CLI still shows `unknown` model/provider in `nemoclaw list`, verify both:
+
+```bash
+cat ~/.nemoclaw/sandboxes.json
+node ./bin/nemoclaw.js sense-wsl-agent status
+```
+
+The OpenShell sandbox state is authoritative for runtime readiness.
+
+#### Recommended WSL-side OpenClaw gateway persistence
+
+Use the systemd user service path on WSL when available.
+
+Install the service:
+
+```bash
+openclaw gateway install --token "<long-random-token>" --port 18789 --runtime node
+```
+
+Populate minimum config:
+
+```bash
+openclaw config set gateway.mode local
+openclaw config set gateway.bind loopback
+openclaw config set gateway.auth.mode token
+openclaw config set gateway.auth.token "<long-random-token>"
+```
+
+Restart and verify:
+
+```bash
+systemctl --user restart openclaw-gateway.service
+systemctl --user status openclaw-gateway.service --no-pager
+openclaw health
+openclaw status
+```
+
+What success looks like:
+
+- `systemctl --user status openclaw-gateway.service` shows `active (running)`
+- `openclaw health` returns JSON with `"ok": true`
+- `openclaw status` shows:
+  - gateway reachable on `ws://127.0.0.1:18789`
+  - auth token enabled
+  - gateway service installed and running
+
+### OpenShell and OpenClaw verification summary
+
+OpenShell:
+
+- install:
+  - `bash ./scripts/install-openshell.sh`
+- verify:
+  - `openshell --version`
+  - `command -v openshell`
+- common failure signs:
+  - binary not found on PATH
+  - download/install permissions error
+
+OpenClaw:
+
+- install:
+  - use your Linux-side OpenClaw installation path or the workflow recommended by the OpenClaw project
+- verify:
+  - `openclaw --version`
+  - `command -v openclaw`
+  - `openclaw --help` if supported
+- minimum config check:
+  - ensure required tokens/config are available in the shell before full NemoClaw sandbox use
+
+### Host-side runtime vs WSL full runtime
+
+Host-side runtime on Windows:
+
+- good for `nemoclaw.js help/status/start/stop`
+- good for `sense-worker` and `nemoclaw_runner.py`
+- does not provide the full Linux sandbox environment
+
+WSL full runtime:
+
+- provides Docker-backed and OpenShell-backed runtime components
+- is the right place for sandbox and connect flows
+- should be treated as the primary runtime for full NemoClaw behavior on Sense
 - Optional worker URL override: `SENSE_WORKER_URL`
 - Unauthorized (`401`) does not fall back
 - Temporary worker unavailability does fall back for `summarize`, `generate_draft`, and `analyze_text`

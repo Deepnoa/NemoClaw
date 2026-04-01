@@ -8,6 +8,34 @@ const fs = require("fs");
 const ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPTS = path.join(ROOT, "scripts");
 
+function resolveBash() {
+  const candidates = [];
+  if (process.env.BASH_BIN) candidates.push(process.env.BASH_BIN);
+  if (process.platform === "win32") {
+    candidates.push(
+      "C:\\Program Files\\Git\\bin\\bash.exe",
+      "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
+      "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+      "C:\\Program Files (x86)\\Git\\usr\\bin\\bash.exe"
+    );
+  }
+  candidates.push("bash");
+
+  for (const candidate of candidates) {
+    try {
+      if (candidate.includes(path.sep) || candidate.includes("/")) {
+        if (fs.existsSync(candidate)) return candidate;
+      } else {
+        const probe = spawnSync(candidate, ["--version"], { stdio: "ignore" });
+        if (!probe.error && probe.status === 0) return candidate;
+      }
+    } catch {}
+  }
+  return "bash";
+}
+
+const BASH_BIN = resolveBash();
+
 // Auto-detect Colima Docker socket (legacy ~/.colima or XDG ~/.config/colima)
 if (!process.env.DOCKER_HOST) {
   const home = process.env.HOME || "/tmp";
@@ -24,7 +52,7 @@ if (!process.env.DOCKER_HOST) {
 }
 
 function run(cmd, opts = {}) {
-  const result = spawnSync("bash", ["-c", cmd], {
+  const result = spawnSync(BASH_BIN, ["-c", cmd], {
     stdio: "inherit",
     cwd: ROOT,
     env: { ...process.env, ...opts.env },
